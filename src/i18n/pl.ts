@@ -1,5 +1,15 @@
 /** Application copy only; text, never HTML. */
 export const polish:Record<string,string>={
+"Adventure results":"Wyniki przygody",
+"Mastered":"Opanowane",
+"Weak":"Do powtórki",
+"Mastery developing":"W trakcie nauki",
+"Review weak concepts":"Powtórz słabiej opanowane pojęcia",
+"Create tasks for weak concepts":"Utwórz zadania do powtórki",
+"Review tasks are in your task list.":"Zadania do powtórki są na liście zadań.",
+"Could not save all review tasks. Please try again.":"Nie udało się zapisać wszystkich zadań do powtórki. Spróbuj ponownie.",
+"Review {{0}}":"Powtórz: {{0}}",
+"View results":"Zobacz wyniki",
 "Sample practice · Separate from verified learning.":"Ćwiczenie przykładowe · Oddzielone od zweryfikowanej nauki.",
 "Solve the hand-written sample puzzles to explore the quest flow. Local results are practice estimates.":"Rozwiązuj ręcznie opracowane zagadki, aby poznać misje. Wyniki lokalne to szacunkowa ocena ćwiczeń.",
 "{{0}} XP":"{{0}} XP",

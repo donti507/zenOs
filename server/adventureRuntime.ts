@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import express, { type RequestHandler } from "express";
 import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
@@ -14,9 +14,20 @@ import {
 import { parsePuzzleAnswer, invalidAnswer } from "../src/game/mechanics/types";
 import { validateGate } from "../src/game/mechanics/gate";
 import { validateSequence } from "../src/game/mechanics/sequence";
+import { canStand } from "../src/game/templates/village";
+import { canEnter } from "../src/game/systems/world";
 import { validateMatch } from "../src/game/mechanics/match";
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
   uuid = z.string().uuid();
+const answerSchema = z.object({
+  missionId: id,
+  answer: z.unknown().refine(value => value !== undefined),
+  requestId: uuid.optional(),
+}).strict();
+const positionSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+}).strict().refine(canStand);
 const actionSchema = z.discriminatedUnion("type", [
   z
     .object({ type: z.literal("accept"), missionId: id, requestId: uuid })
@@ -103,7 +114,7 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
   async function progress(owner: string, adventureId: string) {
     const { data, error } = await db
       .from("adventure_progress")
-      .select("revision,run,receipts")
+      .select("revision,run,receipts,position")
       .eq("user_id", owner)
       .eq("adventure_id", adventureId)
       .maybeSingle();
@@ -116,18 +127,56 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
       const row = await read(owner(req), String(req.params.id));
       if (!row) return res.status(404).end();
       const state = await progress(owner(req), row.id);
-      res.json({ run: state.run, revision: state.revision });
+      res.json({ run: state.run, revision: state.revision, position: state.position ?? null });
     } catch {
       res.status(503).json({ error: "Could not load adventure progress." });
     }
   };
-  const act: RequestHandler = async (req, res) => {
-    const parsed = actionSchema.safeParse(req.body);
+  const savePosition: RequestHandler = async (req, res) => {
+    const position = positionSchema.safeParse(req.body);
+    if (!position.success || !uuid.safeParse(req.params.id).success)
+      return res.status(400).json({ error: "Invalid adventure position." });
+    try {
+      const row = await read(owner(req), String(req.params.id));
+      if (!row) return res.status(404).end();
+      const state = await progress(owner(req), row.id);
+      if (!canEnter(row.spec, state.run.engagement.progress, position.data))
+        return res.status(400).json({ error: "Invalid adventure position." });
+      const { error } = await db.rpc("save_adventure_position", {
+        p_user_id: owner(req), p_adventure_id: row.id, p_position: position.data,
+      });
+      if (error) throw new Error();
+      res.status(204).end();
+    } catch {
+      res.status(503).json({ error: "Could not save adventure position." });
+    }
+  };
+  const act: RequestHandler = (req, res) => execute(req, res, false);
+  const answer: RequestHandler = (req, res) => execute(req, res, true);
+  async function execute(req: Parameters<RequestHandler>[0], res: Parameters<RequestHandler>[1], minimal: boolean) {
+    const input = minimal ? answerSchema.safeParse(req.body) : null;
+    const parsed = actionSchema.safeParse(minimal
+      ? input?.success && { ...input.data, type: "answer", requestId: input.data.requestId ?? randomUUID() }
+      : req.body);
+
     if (!parsed.success || !uuid.safeParse(req.params.id).success)
       return res.status(400).json({ error: "Invalid adventure action." });
     const action = parsed.data;
+    const reply = (result: any, run: AdventureRun, revision: number) =>
+      res.json(minimal ? {
+        correct: result.check.correct,
+        feedback: {
+          code: result.check.code,
+          firstError: result.check.firstError,
+          matched: result.check.matched,
+        },
+        hintLevel: result.stats.hintLevel,
+        xpGranted: result.xpGranted,
+        unlocked: result.newlyUnlocked,
+      } : { ...result, run, revision });
+    const target = "missionId" in action ? action.missionId : "conceptId" in action ? action.conceptId : "";
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify(action))
+      .update(JSON.stringify(action.type === "answer" ? { type: action.type, missionId: action.missionId, answer: action.answer, requestId: action.requestId } : action))
       .digest("hex");
     try {
       const row = await read(
@@ -137,27 +186,25 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
       );
       if (!row) return res.status(404).end();
       for (let attempt = 0; attempt < 4; attempt++) {
-        const state = await progress(owner(req), row.id),
-          receipt = state.receipts.find((r: any) => r.id === action.requestId);
-        if (receipt) {
-          if (
-            receipt.fingerprint !== fingerprint ||
-            receipt.type !== action.type ||
-            receipt.target !==
-              ("missionId" in action
-                ? action.missionId
-                : "conceptId" in action
-                  ? action.conceptId
-                  : "")
-          )
+        const state = await progress(owner(req), row.id);
+        let receipt = state.receipts.find((r: any) => r.id === action.requestId);
+        if (!receipt && action.type === "answer") {
+          const { data, error } = await db.from("adventure_answer_attempts")
+            .select("receipt").eq("user_id", owner(req)).eq("adventure_id", row.id)
+            .eq("request_id", action.requestId).maybeSingle();
+          if (error) throw new Error();
+          // A concurrent answer can commit between the progress and receipt reads.
+          if (data) {
+            receipt = data.receipt;
+            const latest = await progress(owner(req), row.id);
+            return replay(receipt, latest);
+          }
+        }
+        if (receipt) return replay(receipt, state);
+        function replay(receipt: any, state: any) {
+          if (receipt.fingerprint !== fingerprint || receipt.type !== action.type || receipt.target !== target)
             return res.status(409).json({ error: "Action already used." });
-          return res.json({
-            ...receipt.result,
-            run: state.run,
-            revision: state.revision,
-            xpGranted: 0,
-            newlyUnlocked: [],
-          });
+          return reply({ ...receipt.result, xpGranted: 0, newlyUnlocked: [] }, state.run, state.revision);
         }
         let result;
         try {
@@ -189,12 +236,7 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
               id: action.requestId,
               fingerprint,
               type: action.type,
-              target:
-                "missionId" in action
-                  ? action.missionId
-                  : "conceptId" in action
-                    ? action.conceptId
-                    : "",
+              target,
               result: publicResult,
             },
           ].slice(-64);
@@ -207,11 +249,7 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
         });
         if (error) throw new Error();
         if (data)
-          return res.json({
-            ...publicResult,
-            run,
-            revision: state.revision + 1,
-          });
+          return reply(publicResult, run, state.revision + 1);
       }
       res.status(409).json({ error: "Progress changed. Please try again." });
     } catch {
@@ -256,5 +294,5 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
         .slice(0, 30),
     };
   }
-  return { signed, body, get, act, danteStats };
+  return { signed, body, get, act, answer, savePosition, danteStats };
 }

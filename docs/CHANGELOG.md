@@ -1,6 +1,8 @@
 # Changelog
 Add one line per change: date, what changed, who (Claude/Codex/you).
 
+- 2026-12-01: Added private Adventure answer checks with retry-safe XP, saved position and resume, mastery results and duplicate-safe review tasks, plus safe account export and regression tests. Apply the updated migration. (Codex)
+
 - 2026-11-15: Added rule-based concept mastery, automatic explanation hints, stored zero-XP practice variants and NPC alternatives, separate learning/activity panels, canonical server answer checks with saved CAS/idempotent progress, local persistence and Dante create/open/weakness actions; added logic/API/SQL/UI regression tests. Apply the complete migration. (Codex)
 
 - 2026-11-14: Added authenticated quota-limited lecture/PDF Adventures generation with bounded server extraction, strict schema repairs, source grounding/audit, private answer storage/RLS, progress/preview and personal cloud exploration; preserved local sample and added server/PDF/SQL tests. Apply the migration and install Poppler. (Codex)

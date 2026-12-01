@@ -50,22 +50,25 @@ export async function requireUser(req: Request, res: Response, next: NextFunctio
 }
 
 /** Fixed-window limiter per user: DANTE_RATE_LIMIT requests per minute (default 20). */
-const LIMIT = Number(process.env.DANTE_RATE_LIMIT || 20);
-const windows = new Map<string, { count: number; reset: number }>();
+export const rateLimit = perUserRateLimit(Number(process.env.DANTE_RATE_LIMIT || 20));
+export const adventurePositionRateLimit = perUserRateLimit(30);
 
-export function rateLimit(req: Request, res: Response, next: NextFunction) {
-  const key = (req as any).userId || req.ip || 'unknown';
-  const now = Date.now();
-  let w = windows.get(key);
-  if (!w || w.reset < now) {
-    w = { count: 0, reset: now + 60_000 };
-    windows.set(key, w);
-  }
-  w.count++;
-  if (w.count > LIMIT) {
-    res.setHeader('Retry-After', Math.ceil((w.reset - now) / 1000));
-    return res.status(429).json({ error: `Too many messages. Wait ${Math.ceil((w.reset - now) / 1000)}s and try again.` });
-  }
-  if (windows.size > 10000) windows.clear();
-  next();
+function perUserRateLimit(limit: number) {
+  const windows = new Map<string, { count: number; reset: number }>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = (req as any).userId || req.ip || 'unknown';
+    const now = Date.now();
+    let w = windows.get(key);
+    if (!w || w.reset < now) {
+      w = { count: 0, reset: now + 60_000 };
+      windows.set(key, w);
+    }
+    w.count++;
+    if (w.count > limit) {
+      res.setHeader('Retry-After', Math.ceil((w.reset - now) / 1000));
+      return res.status(429).json({ error: `Too many messages. Wait ${Math.ceil((w.reset - now) / 1000)}s and try again.` });
+    }
+    if (windows.size > 10000) windows.clear();
+    next();
+  };
 }

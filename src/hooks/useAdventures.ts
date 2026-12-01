@@ -18,6 +18,7 @@ import {
   emptyAdventureRun,
   type AdventureRun,
 } from "../game/systems/adaptation";
+import { canStand, type Position } from "../game/templates/village";
 import type { AdventureSpec } from "../game/spec";
 export type AdventureSettings = {
   lowPerformance: boolean;
@@ -63,8 +64,11 @@ export function useAdventures(
       null,
     ),
     pending = useRef(new Map<string, symbol>()),
+    answerRequests = useRef(new Map<string, { body: string; id: string }>()),
     loadTicket = useRef(0),
     specs = useRef<Record<string, AdventureSpec>>({}),
+    positions = useRef<Record<string, Position>>({}),
+    positionSaves = useRef(new Map<string, { next?: Position; sending?: Position }>()),
     revisions = useRef<Record<string, number>>({}),
     [error, setError] = useState("");
   const storageKey = "zenos_adventure_sample_v2:" + owner;
@@ -76,7 +80,10 @@ export function useAdventures(
     ++loadTicket.current;
     specs.current = {};
     pending.current.clear();
+    answerRequests.current.clear();
     revisions.current = {};
+    positions.current = {};
+    positionSaves.current.clear();
     setError("");
     if (options.isOffline) {
       try {
@@ -164,16 +171,18 @@ export function useAdventures(
     path: string,
     action?: unknown,
     signal?: AbortSignal,
+    keepalive = false,
   ) {
     if (options.isOffline || options.workspaceId || !options.ownerId)
       throw new Error();
     const token = await options.getToken?.();
-    if (!token || current.current !== scope || !mounted.current)
+    if (!token || !available(id))
       throw new Error();
     const response = await fetch(
       "/api/adventures/" + encodeURIComponent(id) + "/" + path,
       {
         signal,
+        keepalive,
         method: action ? "POST" : "GET",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -183,11 +192,54 @@ export function useAdventures(
       },
     );
     if (!response.ok) throw new Error();
-    const data = await response.json();
+    return response.status === 204 ? null : response.json();
+  }
+  const installRun = (id: string, data: any) => {
     if (!data.run?.learning?.missions || !data.run?.engagement?.progress)
       throw new Error();
-    return data;
-  }
+    if ((data.revision ?? 0) >= (revisions.current[id] ?? 0)) {
+      revisions.current[id] = data.revision ?? 0;
+      commit(id, data.run);
+    }
+  };
+  const getAdventurePosition = useCallback((id: string) =>
+    available(id) ? positions.current[id] : undefined, [scope]);
+  const saveAdventurePosition = useCallback((id: string, position: Position) => {
+    if (!available(id) || !canStand(position)) return;
+    const same = (other?: Position) => other?.x === position.x && other.y === position.y;
+    if (id === SAMPLE) {
+      if (same(positions.current[id])) return;
+      positions.current[id] = position;
+      try { localStorage.setItem(storageKey + ":position", JSON.stringify(position)); } catch {}
+      return;
+    }
+    const key = scope + "/" + id;
+    const pending = positionSaves.current.get(key);
+    if (pending) {
+      pending.next = same(pending.sending) ? undefined : position;
+      return;
+    }
+    if (same(positions.current[id])) return;
+    const queue: { next?: Position; sending?: Position } = { next: position };
+    positionSaves.current.set(key, queue);
+    void (async () => {
+      try {
+        while (queue.next && available(id)) {
+          const next = queue.next;
+          queue.next = undefined;
+          queue.sending = next;
+          try {
+            await api(id, "progress", next, undefined, true);
+            if (available(id)) positions.current[id] = next;
+          } catch {
+            if (available(id)) setError("Could not save adventure progress. Please try again.");
+          }
+        }
+      } finally {
+        if (positionSaves.current.get(key) === queue) positionSaves.current.delete(key);
+      }
+    })();
+  }, [scope]);
   const loadAdventure = useCallback(
     async (id: string): Promise<AdventureSpec> => {
       const ticket = ++loadTicket.current;
@@ -208,10 +260,13 @@ export function useAdventures(
       if (id !== SAMPLE) {
         const data = await api(id, "progress");
         if (!available(id)) throw new Error("Your account changed.");
-        revisions.current[id] = data.revision ?? 0;
-        commit(id, data.run);
-      } else if (options.isOffline) {
+        if (data.position && canStand(data.position)) positions.current[id] = data.position;
+        installRun(id, data);
+      } else {
         try {
+          const position = JSON.parse(localStorage.getItem(storageKey + ":position") || "null");
+          if (position && canStand(position)) positions.current[id] = position;
+          if (!options.isOffline) return spec;
           const raw = localStorage.getItem(storageKey);
           if (raw && raw.length < 100000) {
             const run = normalizeAdventureRun(spec, JSON.parse(raw));
@@ -232,8 +287,7 @@ export function useAdventures(
     );
     if (!available(id) || signal?.aborted) return null;
     if ((data.revision ?? 0) < (revisions.current[id] ?? 0)) return null;
-    revisions.current[id] = data.revision ?? 0;
-    commit(id, data.run);
+    installRun(id, data);
     return { ...data, progress: data.run.engagement.progress, preview: false };
   };
   const advanceAdventureQuest = useCallback(
@@ -383,12 +437,28 @@ export function useAdventures(
       };
       signal?.addEventListener("abort", release, { once: true });
       try {
-        if (id !== SAMPLE)
-          return await remote(
-            id,
-            { type: "answer", missionId, answer },
-            signal,
-          );
+        if (id !== SAMPLE) {
+          const body = JSON.stringify(answer);
+          const previous = answerRequests.current.get(key);
+          const request = previous?.body === body ? previous : { body, id: crypto.randomUUID() };
+          answerRequests.current.set(key, request);
+          const result = await api(id, "answer", { missionId, answer, requestId: request.id }, signal);
+          if (!available(id) || signal?.aborted) return null;
+          const data = await api(id, "progress", undefined, signal);
+          if (!available(id) || signal?.aborted) return null;
+          installRun(id, data);
+          answerRequests.current.delete(key);
+          const run = state(id);
+          return {
+            check: { ...result.feedback, correct: result.correct },
+            stats: missionEvidence(run.learning, missionId) ?? { ...initial, hintLevel: result.hintLevel },
+            progress: run.engagement.progress,
+            xpGranted: result.xpGranted,
+            newlyUnlocked: result.unlocked,
+            missionId: result.correct ? missionId : null,
+            preview: false,
+          };
+        }
         const { verifyLocalSample } =
           await import("../game/samples/local-verifier");
         if (!available(id) || signal?.aborted) return null;
@@ -472,5 +542,8 @@ export function useAdventures(
     requestAdventureExplanation,
     startAdventurePractice,
     tickAdventure,
+    getAdventurePosition,
+    saveAdventurePosition,
+    adventureScope: scope,
   };
 }

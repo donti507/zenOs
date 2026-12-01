@@ -24,7 +24,7 @@ import path from 'path';
 import fs from 'fs';
 import { loadLLMConfig, describeConfigProblem, streamChat, LLMError, type ChatMessage } from './server/llm';
 import { buildSystemPrompt } from './server/prompt';
-import { requireUser, rateLimit, ALLOW_ANONYMOUS, SUPABASE_CONFIGURED } from './server/auth';
+import { requireUser, rateLimit, adventurePositionRateLimit, ALLOW_ANONYMOUS, SUPABASE_CONFIGURED } from './server/auth';
 import { transcribe, STT_READY, stt } from './server/stt';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -59,6 +59,8 @@ async function startServer() {
   app.get('/api/adventures/:id',requireUser,adventures.signed,adventures.read);
   const adventureRuntime=createAdventureRuntime();
   app.get('/api/adventures/:id/progress',requireUser,adventureRuntime.signed,adventureRuntime.get);
+  app.post('/api/adventures/:id/answer',requireUser,adventureRuntime.signed,rateLimit,adventureRuntime.body,adventureRuntime.answer);
+  app.post('/api/adventures/:id/progress',requireUser,adventureRuntime.signed,adventurePositionRateLimit,adventureRuntime.body,adventureRuntime.savePosition);
   app.post('/api/adventures/:id/actions',requireUser,adventureRuntime.signed,rateLimit,adventureRuntime.body,adventureRuntime.act);
   app.use(express.json({ limit: '512kb' }));
   app.post('/api/auth/usos/connect',usos.connect);

@@ -9,7 +9,7 @@ export async function exportAccountData(client: SupabaseClient, userId: string) 
     const rows: Record<string, unknown>[] = [];
     const pageSize = 500;
     for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await client.from(table).select(table==='adventure_progress'?'id,user_id,adventure_id,run,updated_at':table==='adventures'?'id,user_id,title,lecture_id,spec,source_refs,status,created_at':table==='usos_accounts'?'id,user_id,usos_user_id,created_at':'*').eq('user_id', userId)
+      const { data, error } = await client.from(table).select(table==='adventure_progress'?'id,user_id,adventure_id,completed,xp,position,concept_stats,run,updated_at':table==='adventures'?'id,user_id,title,lecture_id,spec,source_refs,status,created_at':table==='usos_accounts'?'id,user_id,usos_user_id,created_at':'*').eq('user_id', userId)
         .order('id', { ascending: true }).range(offset, offset + pageSize - 1);
       if (error) throw new Error(`Could not export ${table}: ${error.message}`);
       const page = (data || []) as unknown as Record<string, unknown>[];

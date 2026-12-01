@@ -74,3 +74,21 @@ it('merges shared invalidations via canonical reads and clears access on members
  mock.rows.workspaces=[];await act(async()=>{await ctx.refreshWorkspaces();});expect(ctx.activeWorkspaceId).toBeNull();expect(ctx.state.tasks.map(t=>t.id)).toEqual(['task']);expect(mock.removed).toContain(channel);
 });
 it('keeps local mode personal with no shared channels or cloud membership fetches',async()=>{await mount();await act(async()=>ctx.loginOffline());const count=mock.channels.length;await act(async()=>ctx.switchWorkspace('team'));expect(ctx.isOffline).toBe(true);expect(ctx.activeWorkspaceId).toBeNull();expect(ctx.workspaces).toEqual([]);expect(mock.channels.length).toBe(count);});
+
+it('rejects stale adventure review task writes across workspace and account changes', async () => {
+ await mount();
+ const personalAddTask = ctx.addTask;
+ const task = { title:'Review a concept', cat:'other', status:'todo' as const, date:'', reminder:'', note:'', progress:0 };
+ const stableId = '51633081-5d4c-88ed-96fd-d4ff999a70fc';
+ await act(async () => ctx.switchWorkspace('team'));
+ expect(await personalAddTask(task, stableId)).toBeNull();
+ await act(async () => ctx.switchWorkspace(null));
+ expect(await personalAddTask(task, stableId)).toBeNull();
+ const nextAddTask = ctx.addTask;
+ await act(async () => {
+   mock.user = 'b';
+   mock.listener('SIGNED_IN', { user: { id: 'b' } });
+ });
+ expect(await nextAddTask(task, stableId)).toBeNull();
+ expect(mock.lastMutation).toBeNull();
+});

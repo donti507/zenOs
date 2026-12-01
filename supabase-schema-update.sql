@@ -1970,3 +1970,96 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.commit_adventure_run(uuid,uuid,integer,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.commit_adventure_run(uuid,uuid,integer,jsonb,jsonb) TO service_role;
+
+-- Keep the existing run and revision as the source for learning transitions.
+ALTER TABLE public.adventure_progress
+ ADD COLUMN IF NOT EXISTS completed jsonb NOT NULL DEFAULT '[]',
+ ADD COLUMN IF NOT EXISTS xp integer NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS position jsonb,
+ ADD COLUMN IF NOT EXISTS concept_stats jsonb NOT NULL DEFAULT '{}';
+GRANT SELECT(completed,xp,position,concept_stats) ON public.adventure_progress TO authenticated;
+
+CREATE TABLE IF NOT EXISTS public.adventure_answer_attempts (
+ user_id uuid NOT NULL,
+ adventure_id uuid NOT NULL,
+ request_id uuid NOT NULL,
+ receipt jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(user_id,adventure_id,request_id),
+ FOREIGN KEY(user_id,adventure_id) REFERENCES public.adventure_progress(user_id,adventure_id) ON DELETE CASCADE
+);
+ALTER TABLE public.adventure_answer_attempts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.adventure_answer_attempts FROM PUBLIC,anon,authenticated;
+GRANT ALL ON public.adventure_answer_attempts TO service_role;
+
+CREATE OR REPLACE FUNCTION public.project_adventure_progress()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE v_spec jsonb;
+BEGIN
+ SELECT spec INTO STRICT v_spec FROM public.adventures WHERE id=NEW.adventure_id AND user_id=NEW.user_id;
+ NEW.completed := COALESCE(NEW.run #> '{engagement,progress,completed}', '[]');
+ SELECT COALESCE(sum((mission->>'xp')::integer),0) INTO NEW.xp
+ FROM jsonb_array_elements(v_spec->'missions') AS mission
+ WHERE NEW.completed ? (mission->>'id');
+
+ WITH missions AS (
+   SELECT mission->>'id' AS id, mission->>'objectiveId' AS objective_id
+   FROM jsonb_array_elements(v_spec->'missions') AS mission
+   UNION ALL
+   SELECT variant->>'id', mission->>'objectiveId'
+   FROM jsonb_array_elements(v_spec->'practiceVariants') AS variant
+   JOIN jsonb_array_elements(v_spec->'missions') AS mission
+     ON mission->>'id'=variant->>'missionId'
+ ), stats AS (
+   SELECT concept->>'id' AS id, jsonb_build_object(
+     'attempts', COALESCE(sum((evidence->>'attempts')::integer),0),
+     'firstTryCorrect', count(*) FILTER (WHERE evidence->>'correct'='true' AND evidence->>'attempts'='1'),
+     'hintsUsed', COALESCE(sum((evidence->>'hintLevel')::integer),0)
+   ) AS value
+   FROM jsonb_array_elements(v_spec->'concepts') AS concept
+   LEFT JOIN jsonb_array_elements(v_spec->'objectives') AS objective ON (objective->'conceptIds') ? (concept->>'id')
+   LEFT JOIN missions ON objective_id=objective->>'id'
+   LEFT JOIN LATERAL (SELECT NEW.run->'learning'->'missions'->missions.id AS evidence) AS recorded ON true
+   GROUP BY concept->>'id'
+ )
+ SELECT COALESCE(jsonb_object_agg(id,value),'{}') INTO NEW.concept_stats FROM stats;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION public.record_adventure_answers()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN
+ INSERT INTO public.adventure_answer_attempts(user_id,adventure_id,request_id,receipt)
+ SELECT NEW.user_id,NEW.adventure_id,(receipt->>'id')::uuid,receipt
+ FROM jsonb_array_elements(NEW.receipts) AS receipt WHERE receipt->>'type'='answer'
+ ON CONFLICT DO NOTHING;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.project_adventure_progress(), public.record_adventure_answers() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.project_adventure_progress(), public.record_adventure_answers() TO service_role;
+
+DROP TRIGGER IF EXISTS project_adventure_progress ON public.adventure_progress;
+CREATE TRIGGER project_adventure_progress BEFORE INSERT OR UPDATE OF run ON public.adventure_progress
+ FOR EACH ROW EXECUTE FUNCTION public.project_adventure_progress();
+DROP TRIGGER IF EXISTS record_adventure_answers ON public.adventure_progress;
+CREATE TRIGGER record_adventure_answers AFTER INSERT OR UPDATE OF receipts ON public.adventure_progress
+ FOR EACH ROW EXECUTE FUNCTION public.record_adventure_answers();
+
+-- Populate projections and preserve the answer receipts still available on legacy rows.
+UPDATE public.adventure_progress SET run=run,receipts=receipts
+ WHERE concept_stats = '{}'::jsonb;
+
+CREATE OR REPLACE FUNCTION public.save_adventure_position(p_user_id uuid,p_adventure_id uuid,p_position jsonb)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN
+ PERFORM 1 FROM public.adventures WHERE id=p_adventure_id AND user_id=p_user_id AND status='ready' FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Adventure not found'; END IF;
+ UPDATE public.adventure_progress SET position=p_position,updated_at=now()
+ WHERE user_id=p_user_id AND adventure_id=p_adventure_id;
+ IF NOT FOUND THEN
+   INSERT INTO public.adventure_progress(user_id,adventure_id,position,run)
+   VALUES(p_user_id,p_adventure_id,p_position,
+    '{"learning":{"missions":{},"explanations":{}},"engagement":{"progress":{"accepted":[],"completed":[]},"activeSeconds":0,"lastActiveAt":null}}');
+ END IF;
+END $$;
+REVOKE ALL ON FUNCTION public.save_adventure_position(uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.save_adventure_position(uuid,uuid,jsonb) TO service_role;

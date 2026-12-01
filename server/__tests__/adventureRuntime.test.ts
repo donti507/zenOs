@@ -13,6 +13,7 @@ afterEach(async () => {
 const adventureId = "11111111-1111-4111-8111-111111111111";
 async function fixture() {
   let state: any = null;
+  const attempts = new Map<string, any>();
   const keys = {
     "power-path": { type: "sequence", order: [1, 3, 2, 0] },
     "practice-powers": { type: "sequence", order: [1, 3, 2, 0] },
@@ -37,6 +38,7 @@ async function fixture() {
           if (filters.user_id !== "owner") return { data: null };
           return {
             data:
+              table === "adventure_answer_attempts" ? attempts.get(filters.request_id) :
               table === "adventures"
                 ? {
                     id: adventureId,
@@ -49,13 +51,20 @@ async function fixture() {
       };
       return q;
     }),
-    rpc: vi.fn(async (_name: string, args: any) => {
+    rpc: vi.fn(async (name: string, args: any) => {
+      if (name === "save_adventure_position") {
+        state = { revision: 0, run: emptyAdventureRun(), receipts: [], ...state, position: args.p_position };
+        return { data: null };
+      }
       if ((state?.revision ?? 0) !== args.p_revision) return { data: false };
       state = {
+        ...state,
         revision: args.p_revision + 1,
         run: args.p_run,
         receipts: args.p_receipts,
       };
+      for (const receipt of args.p_receipts.filter((r: any) => r.type === "answer"))
+        attempts.set(receipt.id, { receipt });
       return { data: true };
     }),
   };
@@ -68,18 +77,23 @@ async function fixture() {
   });
   app.get("/:id/progress", h.signed, h.get);
   app.post("/:id/actions", h.signed, h.body, h.act);
+  app.post("/:id/answer", h.signed, h.body, h.answer);
+  app.post("/:id/progress", h.signed, h.body, h.savePosition);
   server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   const url = `http://127.0.0.1:${(server.address() as any).port}/${adventureId}`;
-  const act = (body: any, user = "owner") =>
-    fetch(url + "/actions", {
+  const post = (path: string, body: any, user = "owner") =>
+    fetch(url + path, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-user": user },
-      body: JSON.stringify({ requestId: randomUUID(), ...body }),
+      body: JSON.stringify(body),
     });
   return {
-    act,
+    act: (body: any, user?: string) => post("/actions", { requestId: randomUUID(), ...body }, user),
+    answer: (body: any, user?: string) => post("/answer", body, user),
+    save: (body: any, user?: string) => post("/progress", body, user),
+    attempts,
     db,
     queries,
     state: () => state,
@@ -174,4 +188,46 @@ it("merges simultaneous device attempts with revision retries instead of losing 
     wrongAttempts: 2,
     hintLevel: 2,
   });
+});
+
+it("returns only the answer contract and awards mission XP once across concurrent requests and durable retries", async () => {
+  const f = await fixture();
+  const correct = { missionId: "power-path", answer: { type: "sequence", order: [1, 3, 2, 0] } };
+  expect((await f.answer(correct, "other")).status).toBe(404);
+  expect((await f.answer(correct, "anon:ip")).status).toBe(401);
+  expect((await f.answer({ ...correct, xpGranted: 500 })).status).toBe(400);
+  expect((await f.answer(correct)).status).toBe(409);
+  await f.act({ type: "accept", missionId: "power-path" });
+  const wrong = await (await f.answer({ ...correct, answer: { type: "sequence", order: [0, 1, 2, 3] } })).json();
+  expect(wrong).toMatchObject({ correct: false, xpGranted: 0, unlocked: [] });
+  expect(f.state().run.engagement.progress.completed).toEqual([]);
+
+  const commands = [0, 1].map(() => ({ ...correct, requestId: randomUUID() }));
+  const responses = await Promise.all(commands.map(command => f.answer(command)));
+  expect(responses.map(r => r.status).sort()).toEqual([200, 409]);
+  const winner = responses.findIndex(r => r.ok);
+  const result = await responses[winner].json();
+  expect(Object.keys(result).sort()).toEqual(["correct", "feedback", "hintLevel", "unlocked", "xpGranted"]);
+  expect(result).toMatchObject({ correct: true, xpGranted: 20, unlocked: ["archive-gate"] });
+  expect(JSON.stringify(result)).not.toMatch(/answer|NEVER_PUBLIC|order/);
+  expect(f.state().run.engagement.progress.completed).toEqual(["power-path"]);
+  expect(f.attempts.size).toBe(2);
+
+  f.state().receipts = [];
+  const retry = await (await f.answer(commands[winner])).json();
+  expect(retry).toMatchObject({ correct: true, xpGranted: 0, unlocked: [] });
+  expect(f.attempts.size).toBe(2);
+});
+
+it("persists only enterable positions and returns them alongside the untouched run", async () => {
+  const f = await fixture();
+  expect((await f.save({ x: 7, y: 8 }, "other")).status).toBe(404);
+  expect((await f.save({ x: 7, y: 8, xp: 999 })).status).toBe(400);
+  expect((await f.save({ x: 11, y: 7 })).status).toBe(400);
+  expect((await f.save({ x: 7, y: 8 })).status).toBe(204);
+  await f.act({ type: "accept", missionId: "power-path" });
+  const before = await (await f.get()).json();
+  expect(before.position).toEqual({ x: 7, y: 8 });
+  expect((await f.save({ x: 7.5, y: 8 })).status).toBe(204);
+  expect(await (await f.get()).json()).toEqual({ ...before, position: { x: 7.5, y: 8 } });
 });
