@@ -3,8 +3,8 @@ import { webcrypto } from "node:crypto";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import AdventureResults, { resultConcepts } from "../systems/AdventureResults";
-import { emptyAdventureRun } from "../systems/adaptation";
+import AdventureResults from "../systems/AdventureResults";
+import { conceptMastery, emptyAdventureRun } from "../systems/adaptation";
 import { lostBinaryKingdom as spec } from "../samples/lost-binary-kingdom";
 
 const mocks = vi.hoisted(() => ({ ctx: {} as any }));
@@ -16,9 +16,9 @@ it("classifies checked evidence independently of time, preserves uncertainty and
   run.learning.missions["power-path"] = { correct: true, attempts: 1, wrongAttempts: 0, hintLevel: 1 };
   run.learning.missions["practice-powers"] = { correct: true, attempts: 3, wrongAttempts: 2, hintLevel: 2 };
   run.learning.missions["east-gate"] = { correct: true, attempts: 1, wrongAttempts: 0, hintLevel: 0 };
-  expect(resultConcepts(spec, run).map(c => c.status)).toEqual(["weak", "mastered", "developing"]);
+  expect(conceptMastery(spec, run.learning).map(c => c.status)).toEqual(["weak", "mastered", "developing"]);
   run.learning.missions["circuit-archive"] = { correct: false, attempts: 0, wrongAttempts: 0, hintLevel: 3 };
-  expect(resultConcepts(spec, run).map(c => c.status)).toEqual(["weak", "mastered", "weak"]);
+  expect(conceptMastery(spec, run.learning).map(c => c.status)).toEqual(["weak", "mastered", "weak"]);
 });
 
 it("reviews weak concepts and passes stable task IDs to context across visits without duplicate clicks", async () => {

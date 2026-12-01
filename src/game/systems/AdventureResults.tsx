@@ -3,20 +3,7 @@ import { btn, card } from "../../components/ui/kit";
 import { useZenos } from "../../context/ZenosContext";
 import { tr, useUiLanguage } from "../../i18n";
 import type { AdventureSpec } from "../spec";
-import { allMissions, alternativeExplanations, missionEvidence, type AdventureRun } from "./adaptation";
-
-export function resultConcepts(spec: AdventureSpec, run: AdventureRun) {
-  const missions = allMissions(spec);
-  return spec.concepts.map(concept => {
-    const objectiveIds = spec.objectives.filter(o => o.conceptIds.includes(concept.id)).map(o => o.id);
-    const evidence = missions.filter(m => objectiveIds.includes(m.objectiveId))
-      .flatMap(m => missionEvidence(run.learning, m.id) ?? []);
-    const weak = evidence.reduce((total, e) => total + e.wrongAttempts, 0) >= 2
-      || evidence.some(e => e.hintLevel >= 3);
-    const mastered = evidence.some(e => e.correct && e.attempts === 1 && e.hintLevel <= 1);
-    return { ...concept, status: weak ? "weak" : mastered ? "mastered" : "developing" };
-  });
-}
+import { allMissions, alternativeExplanations, conceptMastery, type AdventureRun } from "./adaptation";
 
 async function reviewTaskId(scope: string, adventureId: string, conceptId: string) {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256",
@@ -35,7 +22,7 @@ export default function AdventureResults({ spec, run, adventureId, onExplore }: 
 }) {
   useUiLanguage();
   const { addTask, user, isOffline, state } = useZenos();
-  const concepts = resultConcepts(spec, run);
+  const concepts = conceptMastery(spec, run.learning);
   const weak = concepts.filter(c => c.status === "weak");
   const completed = allMissions(spec).filter(m => run.engagement.progress.completed.includes(m.id));
   const [review, setReview] = useState(false);
@@ -57,11 +44,11 @@ export default function AdventureResults({ spec, run, adventureId, onExplore }: 
     setStatus("saving");
     try {
       for (const concept of weak) {
-        const id = await reviewTaskId((isOffline ? "local:" : "cloud:") + user.id, adventureId, concept.id);
+        const id = await reviewTaskId((isOffline ? "local:" : "cloud:") + user.id, adventureId, concept.conceptId);
         if (!active.current) return;
         const task = await addTask({
           title: tr("Review {{0}}", concept.name),
-          note: alternativeExplanations(spec, concept.id).join("\n\n"),
+          note: alternativeExplanations(spec, concept.conceptId).join("\n\n"),
           cat: state.categories[0]?.id ?? "other",
           status: "todo",
           date: "",
@@ -88,9 +75,10 @@ export default function AdventureResults({ spec, run, adventureId, onExplore }: 
       </section>
       <section className="space-y-2 rounded-lg bg-surface-container-low p-3">
         <h3 className="font-semibold">{tr("Concept mastery")}</h3>
-        <ul className="space-y-2">{concepts.map(c => <li key={c.id}>
+        <ul className="space-y-2">{concepts.map(c => <li key={c.conceptId}>
           <div className="font-medium">{c.name}</div>
           <div className="text-sm text-on-surface-variant">{c.status === "mastered" ? tr("Mastered") : c.status === "weak" ? tr("Weak") : tr("Mastery developing")}</div>
+          <p className="text-xs text-on-surface-variant">{tr("First-try correct: {{0}} · Retries: {{1}} · Hints used: {{2}}", c.correctFirstTry, c.retries, c.hintsUsed)}</p>
         </li>)}</ul>
       </section>
     </div>
@@ -105,9 +93,9 @@ export default function AdventureResults({ spec, run, adventureId, onExplore }: 
     {status === "error" && <p role="alert" className="text-error">{tr("Could not save all review tasks. Please try again.")}</p>}
     {review && <section className="space-y-3">
       <h3 ref={reviewHeading} tabIndex={-1} className="font-semibold">{tr("Review weak concepts")}</h3>
-      {weak.map(c => <article key={c.id} className="space-y-2 rounded-lg bg-surface-container-low p-3">
+      {weak.map(c => <article key={c.conceptId} className="space-y-2 rounded-lg bg-surface-container-low p-3">
         <h4 className="font-medium">{c.name}</h4>
-        {alternativeExplanations(spec, c.id).map(explanation => <p key={explanation}>{explanation}</p>)}
+        {alternativeExplanations(spec, c.conceptId).map(explanation => <p key={explanation}>{explanation}</p>)}
       </article>)}
     </section>}
   </section>;

@@ -290,7 +290,7 @@ export function createAdventureRuntime(options: { db?: any } = {}) {
       status: "server-verified",
       adventures: catalog ?? [],
       concepts: concepts
-        .sort((a, b) => (a.score ?? 101) - (b.score ?? 101))
+        .sort((a, b) => Number(b.needsPractice) - Number(a.needsPractice) || (a.score ?? 101) - (b.score ?? 101))
         .slice(0, 30),
     };
   }

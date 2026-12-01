@@ -51,6 +51,7 @@ export type Mastery = {
   solved: number;
   score: number | null;
   needsPractice: boolean;
+  status: "weak" | "mastered" | "developing";
 };
 export function conceptMastery(
   spec: AdventureSpec,
@@ -63,9 +64,8 @@ export function conceptMastery(
     const missions = allMissions(spec).filter((m) =>
       objectiveIds.includes(m.objectiveId),
     );
-    const evidence = missions
-      .map((m) => missionEvidence(learning, m.id))
-      .filter((s) => s && s.attempts > 0);
+    const recorded = missions.flatMap(m => missionEvidence(learning, m.id) ?? []);
+    const evidence = recorded.filter(s => s.attempts > 0);
     const attempts = evidence.reduce((n, s) => n + s.attempts, 0),
       solved = evidence.filter((s) => s.correct).length;
     const score = evidence.length
@@ -85,6 +85,9 @@ export function conceptMastery(
             evidence.length,
         )
       : null;
+    const retries = evidence.reduce((n, s) => n + s.wrongAttempts, 0);
+    const weak = retries >= 2 || recorded.some(s => s.hintLevel >= 3);
+    const mastered = evidence.some(s => s.correct && s.attempts === 1 && s.hintLevel <= 1);
     return {
       conceptId: concept.id,
       name: concept.name,
@@ -92,11 +95,11 @@ export function conceptMastery(
       solved,
       correctFirstTry: evidence.filter((s) => s.correct && s.attempts === 1)
         .length,
-      retries: evidence.reduce((n, s) => n + s.wrongAttempts, 0),
-      hintsUsed: evidence.reduce((n, s) => n + s.hintLevel, 0),
+      retries,
+      hintsUsed: recorded.reduce((n, s) => n + s.hintLevel, 0),
       score,
-      needsPractice:
-        score !== null && score < 70 && (attempts >= 2 || solved > 0),
+      needsPractice: weak,
+      status: weak ? "weak" : mastered ? "mastered" : "developing",
     };
   });
 }
@@ -122,19 +125,25 @@ export function practiceMissionIds(
   spec: AdventureSpec,
   learning: LearningEvidence,
 ) {
-  const weak = conceptMastery(spec, learning)
-    .filter((c) => c.needsPractice)
-    .map((c) => c.conceptId);
-  return (spec.practiceVariants ?? [])
-    .filter((v) => {
-      const m = spec.missions.find((m) => m.id === v.missionId)!;
-      const objective = spec.objectives.find((o) => o.id === m.objectiveId)!;
-      return (
-        objective.conceptIds.some((id) => weak.includes(id)) ||
-        !!missionEvidence(learning, v.id)
-      );
-    })
-    .map((v) => v.id);
+  const weak = new Set(conceptMastery(spec, learning)
+    .filter(concept => concept.needsPractice)
+    .map(concept => concept.conceptId));
+  const candidates = (spec.practiceVariants ?? []).map(variant => {
+    const mission = spec.missions.find(m => m.id === variant.missionId)!;
+    const objective = spec.objectives.find(o => o.id === mission.objectiveId)!;
+    return { id: variant.id, concepts: objective.conceptIds };
+  });
+  const selected = new Set(candidates.filter(({ id }) => missionEvidence(learning, id)));
+  for (const candidate of selected) {
+    candidate.concepts.forEach(id => weak.delete(id));
+  }
+  for (const candidate of candidates) {
+    if (!candidate.concepts.some(id => weak.has(id))) continue;
+    // A multi-concept variant can serve several weak concepts at once.
+    selected.add(candidate);
+    candidate.concepts.forEach(id => weak.delete(id));
+  }
+  return candidates.filter(candidate => selected.has(candidate)).map(({ id }) => id);
 }
 export function adaptiveSpec(
   spec: AdventureSpec,
