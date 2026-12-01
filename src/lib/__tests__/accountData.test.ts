@@ -16,7 +16,7 @@ function fakeClient(failTable?: string) {
         if (table === failTable) return { data: null, error: { message: 'access denied' } };
         // More than one server page, and far more than the 40-message UI limit.
         const count = table === 'dante_messages' ? (start === 0 ? 500 : 23) : 1;
-        return { data: Array.from({ length: count }, (_, i) => ({ id: start + i, user_id: query.userId, ...(table === 'usos_accounts' ? { usos_user_id: '123', created_at: '2026-10-30', usos_access_token: 'never-export', usos_access_secret: 'never-export-secret' } : {}) })), error: null };
+        return { data: Array.from({ length: count }, (_, i) => ({ id: start + i, user_id: query.userId, ...(table === 'usos_accounts' ? { usos_user_id: '123', created_at: '2026-10-30', usos_access_token: 'never-export', usos_access_secret: 'never-export-secret' } : table === 'adventures' ? { answers: 'never-export-keys' } : {}) })), error: null };
       }),
     };
     return chain;
@@ -41,6 +41,13 @@ describe('account data', () => {
     expect(queries.find(query => query.table === 'usos_accounts')?.columns).toBe('id,user_id,usos_user_id,created_at');
     expect((result as any).usos_accounts).toEqual([{ id: 0, user_id: 'user-a', usos_user_id: '123', created_at: '2026-10-30' }]);
     expect(JSON.stringify(result)).not.toContain('never-export');
+  });
+  it('exports safe adventure and progress fields without private answer keys or receipts', async () => {
+    const { client, queries } = fakeClient();
+    const result = await exportAccountData(client, 'user-a');
+    expect(queries.find(query => query.table === 'adventures')?.columns).toBe('id,user_id,title,lecture_id,spec,source_refs,status,created_at');
+    expect(queries.find(query => query.table === 'adventure_progress')?.columns).toBe('id,user_id,adventure_id,completed,xp,position,concept_stats,run,updated_at');
+    expect(JSON.stringify(result)).not.toContain('never-export-keys');
   });
   it('rejects a partial export when any table fails', async () => {
     await expect(exportAccountData(fakeClient('meetings').client, 'user-a')).rejects.toThrow('Could not export meetings: access denied');

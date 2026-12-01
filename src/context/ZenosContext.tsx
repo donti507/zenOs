@@ -156,7 +156,7 @@ interface ZenosContextType extends ReturnType<typeof useAdventureGeneration>, Re
   toggleTaskDone: (id: number | string) => Promise<void>;
   deleteTask: (id: number | string) => Promise<void>;
   saveExamPlan: (draft: ExamDraft, expected?: Task[]) => Promise<void>;
-  addTask: (task: Omit<Task, 'id'>) => Promise<Task | null>;
+  addTask: (task: Omit<Task, 'id'>, idempotencyId?: string) => Promise<Task | null>;
   editTask: (id: number | string, updates: Partial<Task>) => Promise<void>;
   addCategory: (label: string, color: string) => Promise<void>;
   addVaultItem: (item: Omit<VaultItem, 'id' | 'addedAt'>) => Promise<void>;
@@ -286,7 +286,7 @@ export const ZenosProvider = ({ children }: { children: React.ReactNode }) => {
     return data?.session?.access_token ?? null;
   }, []);
   const adventureGeneration=useAdventureGeneration({ownerId:user?.id,isOffline,workspaceId:activeWorkspaceId,getToken:getAuthToken});
-  const adventures=useAdventures({ownerId:user?.id??null,isOffline,workspaceId:activeWorkspaceId,loadGenerated:adventureGeneration.loadGeneratedAdventure});
+  const adventures=useAdventures({ownerId:user?.id??null,isOffline,workspaceId:activeWorkspaceId,getToken:getAuthToken,loadGenerated:adventureGeneration.loadGeneratedAdventure});
   const usos=useUsos({owner:user?.id??null,offline:isOffline,getToken:getAuthToken});
   const { accessToken, googleConnected, googleCalendarError, getGoogleAccessToken, disconnectGoogleCalendar: disconnectGoogle } = useGoogleCalendar({ userId: user?.id ?? null, isOffline, getAuthToken, providerSession: googleProviderSession });
   const googleReadRequest = useRef(0);
@@ -800,7 +800,11 @@ export const ZenosProvider = ({ children }: { children: React.ReactNode }) => {
     setState(s => ({ ...s, tasks: [...s.tasks.filter(t => t.examPlan?.id !== draft.id), ...data.tasks.map(mapTask)], categories: s.categories.some(c => c.id === data.category.id) ? s.categories : [...s.categories, data.category] }));
   };
 
-  const addTask = async (taskData: Omit<Task, 'id'>): Promise<Task | null> => {
+  const taskScopeRevision = scopeRevision.current;
+  const addTask = async (taskData: Omit<Task, 'id'>, idempotencyId?: string): Promise<Task | null> => {
+    if (idempotencyId && (userRef.current?.id !== user?.id || offlineRef.current !== isOffline
+      || taskScopeRevision !== scopeRevision.current || activeWorkspaceRef.current !== activeWorkspaceId))
+      return null;
     if (!userRef.current) return null;
     const ownerId = userRef.current.id;
     const revision=scopeRevision.current;
@@ -808,33 +812,47 @@ export const ZenosProvider = ({ children }: { children: React.ReactNode }) => {
     if (taskData.recurrence !== 'none' && !calendarDate(taskData.date)) taskData.date = today();
     taskData.recurrenceDay = calendarDate(taskData.date)?.getDate() || null;
     if (offlineRef.current) {
-      const task: Task = { ...taskData, id: newId(), steps: taskData.steps || [] };
-      setState(s => ({ ...s, tasks: [...s.tasks, task] }));
+      const task: Task = { ...taskData, id: idempotencyId ?? newId(), steps: taskData.steps || [] };
+      setState(s => revision !== scopeRevision.current || (idempotencyId && s.tasks.some(t => t.id === idempotencyId))
+        ? s : ({ ...s, tasks: [...s.tasks, task] }));
       return task;
     }
     try {
-      const { data, error } = await supabase
-        .from('tasks')
-        .insert({
-          user_id: ownerId, workspace_id:activeWorkspaceRef.current,
-          title: taskData.title,
-          cat: taskData.cat,
-          status: taskData.status,
-          date: taskData.date,
-          reminder: taskData.reminder,
-          recurrence: taskData.recurrence,
-          recurrence_day: taskData.recurrenceDay,
-          note: taskData.note,
-          progress: taskData.progress,
-          steps: taskData.steps || [],
-          completed_at: taskData.status === 'done' ? new Date().toISOString() : null,
-        })
-        .select()
-        .single();
+      const row = {
+        user_id: ownerId, workspace_id:activeWorkspaceRef.current,
+        title: taskData.title,
+        cat: taskData.cat,
+        status: taskData.status,
+        date: taskData.date,
+        reminder: taskData.reminder,
+        recurrence: taskData.recurrence,
+        recurrence_day: taskData.recurrenceDay,
+        note: taskData.note,
+        progress: taskData.progress,
+        steps: taskData.steps || [],
+        completed_at: taskData.status === 'done' ? new Date().toISOString() : null,
+      };
+      const table = supabase.from('tasks');
+      const insertion = idempotencyId
+        ? table.upsert({ ...row, id: idempotencyId }, { onConflict: 'id', ignoreDuplicates: true })
+        : table.insert(row);
+      const selection = insertion.select();
+      const { data, error } = await (idempotencyId ? selection.maybeSingle() : selection.single());
       if (error) throw error;
       if (userRef.current?.id !== ownerId || revision!==scopeRevision.current) return null;
-      const task = mapTask(data);
-      setState(s => revision===scopeRevision.current ? insertCloudRow(s, ownerId, 'tasks', data) : s);
+      let saved = data;
+      if (!saved && idempotencyId) {
+        const existing = stateRef.current.tasks.find(t => t.id === idempotencyId);
+        if (existing) return existing;
+        const duplicate = await scopeQuery(table.select('*'), ownerId, row.workspace_id)
+          .eq('id', idempotencyId).maybeSingle();
+        if (duplicate.error) throw duplicate.error;
+        if (userRef.current?.id !== ownerId || revision !== scopeRevision.current) return null;
+        saved = duplicate.data;
+      }
+      if (!saved) return null;
+      const task = mapTask(saved);
+      setState(s => revision===scopeRevision.current ? insertCloudRow(s, ownerId, 'tasks', saved) : s);
       return task;
     } catch (err) {
       reportError('Could not save task', err);

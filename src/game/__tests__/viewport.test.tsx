@@ -33,3 +33,25 @@ it('cancels synthetic mouse events for touch NPC taps and ignores drags',async()
  const down=event('pointerdown',40);await act(async()=>viewport.dispatchEvent(down));expect(down.defaultPrevented).toBe(true);await act(async()=>viewport.dispatchEvent(event('pointerup',70)));expect(document.querySelector('[role=dialog]')).toBe(null);
  await act(async()=>viewport.dispatchEvent(event('pointerdown',40)));await act(async()=>viewport.dispatchEvent(event('pointerup',40)));expect(document.querySelector('[role=dialog]')?.textContent).toContain('Professor Byte');
 });
+it('boots at the saved position and flushes the latest movement when leaving',async()=>{
+ const initial={x:7,y:8}, latest={x:6.5,y:8};
+ mocks.ctx.getAdventurePosition=vi.fn(()=>initial);
+ mocks.ctx.saveAdventurePosition=vi.fn();
+ handle.getPosition=()=>latest;
+ await render();
+ expect(mocks.mount.mock.lastCall![0].position).toEqual(initial);
+ await act(async()=>window.dispatchEvent(new Event('pagehide')));
+ expect(mocks.ctx.saveAdventurePosition).toHaveBeenLastCalledWith('lost-binary-kingdom',latest);
+});
+
+it('opens the results after a completed finale, including on reload',async()=>{
+ const progress={accepted:[],completed:lostBinaryKingdom.finale.missionIds};
+ mocks.ctx.adventureProgress={'lost-binary-kingdom':progress};
+ mocks.ctx.adventureRuns={'lost-binary-kingdom':{learning:{missions:{},explanations:{}},engagement:{progress,activeSeconds:125}}};
+ mocks.ctx.state={};
+ await render();
+ expect(host.querySelector('h2')?.textContent).toBe('Adventure results');
+ expect(host.textContent).toContain('Completed missions: 3');
+ expect(host.textContent).toContain('Active time estimate: 2 min');
+ expect(handle.setPaused).toHaveBeenLastCalledWith(true);
+});

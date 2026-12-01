@@ -2,14 +2,9 @@
 
 Turn a lecture into a short, playable 2.5D isometric adventure. Students walk around, talk to NPCs and solve puzzles that are built from the lecture's own concepts. This document is the plan every agent follows (tasks G1–G8). Keep it updated when the design changes.
 
-## Implementation status — 14 November 2026
+## Implementation status — 1 December 2026
 
-**G1–G3 are implemented.** `/adventures` lists the hand-written sample; `/adventures/lost-binary-kingdom` opens the isometric village with NPC interaction, DOM dialogue, prerequisite quests, preview XP/levels, locked areas, quest markers, HUD and minimap. Signed-in and local/demo users can explore with keyboard or touch.
-
-The hand-written sample now has playable **gate, sequence and match puzzles**. Accept a mission after its NPC briefing, reopen the conversation and choose **Start puzzle**. A correct local sample check completes the mission, grants preview XP and opens its gate. The old **Complete preview step** shortcut has been removed. Preview XP remains session-only and never reaches account badges, task streaks, learning analytics or a server endpoint. Lecture generation and authoritative server verification remain G4–G5.
-
-The public spec contains no answer keys, correct-order arrays, pair maps or numeric tolerances. G3 deliberately uses an inspectable **local fake verifier for the hand-written sample only**, in a separate lazy module; this is not production answer security. Real lecture answer keys must stay server-side when G5 replaces the adapter.
-No database migration, new environment variables or external service is required for this slice. `useAdventures` in ZenosContext owns preview runs, keyed by the current account/local scope, and synchronously rejects stale owner actions. Runs survive navigation within the current app session but clear on sign-out/account change/reload. Display preferences remain in `zenos_adventure_settings_v1`; position is cosmetic and resets on leaving play, while render-setting changes preserve it. No production answer keys or XP counters are stored in the browser. The local demo checker contains sample fixture answers only; drafts, attempts and hint levels are in-memory and scoped to the current session.
+G1–G6 are implemented. The Adventures list opens the hand-written sample or a private lecture/PDF adventure. Players explore the isometric village with keyboard or touch, accept missions from NPCs and solve gate, sequence and match puzzles. The sample uses the local fixture. Saved cloud worlds use verified server checks, resume at the last saved position and show results after the finale. Optional adaptive practice remains available after the finale.
 
 ## Principles
 1. **AI writes data, never code.** The LLM produces a JSON game spec. The engine only interprets known fields with reusable mechanics. Nothing in a spec is ever executed.
@@ -111,9 +106,9 @@ The overlay pauses the main world, keeps focus within its keyboard controls, sup
 
 ### Fake verifier boundary and G5 replacement
 
-`samples/local-verifier.ts` is loaded on the first actual answer check, not on Home/list/play initialization. It owns only the known sample fixtures and returns bounded correctness/feedback codes. It is inspectable client code, not a place to store private lecture answers. `useAdventures` accepts checks only for the loaded hand-written sample and active missions, copies/bounds each attempt, rejects unknown payload fields and guards concurrent/replayed submissions. Scope epochs reject stale work even when an account changes away and back. Closing a puzzle aborts verification before late work can grant XP. Verifier errors are replaced with a fixed friendly message; answers are never logged.
+`samples/local-verifier.ts` is loaded on the first actual answer check, not on Home/list/play initialization. It owns only the known sample fixtures and returns bounded correctness/feedback codes. It is inspectable client code, not a place to store private lecture answers. `useAdventures` accepts checks only for the loaded hand-written sample and active missions, copies/bounds each attempt, rejects unknown payload fields and guards concurrent/replayed submissions. Scope epochs reject stale work even when an account changes away and back. Closing a puzzle cancels the local check and stops the cloud request from updating the closed overlay. A cloud check already committed appears in saved progress. Verifier errors are replaced with a fixed friendly message; answers are never logged.
 
-G5 must replace this local adapter with an authenticated server endpoint that owns real answer keys, counts attempts/hints canonically and returns verified progression. The pure validators are browser/Phaser-independent and can be reused server-side. Do not enable the fake adapter for generated or real lecture adventures. No SQL, environment variables, AI calls or daily quota use are introduced in G3.
+Cloud answers use the same Phaser-independent validators on the server. The handwritten sample remains the only world eligible for the fake verifier.
 
 ## Game spec (v1)
 ```ts
@@ -186,8 +181,9 @@ Hints: three levels (nudge → explanation → worked example). Level 2 unlocks 
 |---|---|---|
 | `POST /api/adventures/generate` | requireUser, daily quota, rate limit | `{lectureId}` or PDF (≤10 MB) → generation job; streams progress (NDJSON) → `{adventureId, preview}` |
 | `GET /api/adventures` / `GET /api/adventures/:id` | owner (RLS) | List / public spec only |
-| `POST /api/adventures/:id/answer` | owner, rate limit | `{missionId, answer}` → `{correct, feedback, hintLevel, xpGranted, unlocked}` |
-| `GET /api/adventures/:id/progress` | owner | Saved state for resume |
+| `POST /api/adventures/:id/answer` | requireUser, owner, rate limit | `{missionId, answer, requestId?}` → `{correct, feedback, hintLevel, xpGranted, unlocked}` |
+| `GET /api/adventures/:id/progress` | requireUser, owner | `{run, revision, position}` for resume |
+| `POST /api/adventures/:id/progress` | requireUser, owner, position rate limit | `{x, y}` saves position, returns 204 |
 | `DELETE /api/adventures/:id` | owner | Delete adventure + progress |
 
 Errors: 400 invalid input, 401/403 auth/ownership, 413 file too large, 422 generation failed validation after retries (friendly message, quota slot refunded if policy allows), 429 quota/rate limit, 503 provider unavailable.
@@ -225,9 +221,9 @@ Acceptance: a student opens a processed lecture, clicks "Make an adventure", see
 | G1 ✅ | Implemented: lazy Phaser setup, routes/nav, strict spec schema + validator, Kenney isometric tilemap, eight-direction movement/collisions, touch, pause/render preferences and sample. |
 | G2 ✅ | Spec-driven nearby NPC interaction/dialogue, prerequisite quests and local preview XP/levels, collision gates, markers, HUD, minimap and reduced-motion completion feedback. |
 | G3 ✅ | Reusable gate/sequence/carried-match controls, pure validation, difficulty feedback, three-step hints and local sample verification; no public answer keys. |
-| G4 🔒 | AI generation pipeline, grounding, prompt-injection defence, storage |
-| G5 🔒 | Server answer checks, saved progress, results screen |
-| G6 | Rule-based adaptation, mastery panel, Dante actions (create/open adventure) |
+| G4 ✅ | AI generation pipeline, grounding, prompt-injection defence, storage |
+| G5 ✅ | Server answer checks, saved progress and position, results and review tasks |
+| G6 ✅ | Rule-based adaptation, stored practice variants, mastery/engagement panels and Dante create/open/weakness integration. |
 | G7 | Polish, sound, accessibility, mobile, Playwright e2e |
 | G8 | Optional consented research analytics + docs/RESEARCH.md |
 
@@ -272,4 +268,34 @@ One logical generation consumes **one message** under the existing atomic daily 
 
 `adventures` stores ready worlds only: safe public spec, private answers, grounded source refs and optional lecture link. Authenticated users have SELECT privileges for safe columns only plus own-row RLS; SELECT `*`, answers and all client writes are forbidden. Service role writes, account deletion cascades, and account export explicitly omits keys. Source lecture deletion retains the generated world and citations. APIs always select safe fields. Private generation is available in Personal space only; local mode retains the full hand-authored sample without API requests.
 
-`useAdventureGeneration` owns API state through ZenosContext, bounded progress decoding, cancellation and account/workspace epochs. The list shows a preview (topic/objectives/theme/mission count) before exploration. Generated worlds intentionally cannot use the local sample answer fixture: authoritative puzzle checking remains G5. Phaser remains lazy, and generated strings render only as React text.
+`useAdventureGeneration` owns API state through ZenosContext, bounded progress decoding, cancellation and account/workspace epochs. The list shows a preview (topic/objectives/theme/mission count) before exploration. Generated worlds use the server verifier described below, never the local sample answer fixture. Phaser remains lazy, and generated strings render only as React text.
+
+## Adaptive practice and mastery (G6)
+
+Apply the complete migration before deployment. `adventure_progress` stores **learning evidence** (`learning.missions` and explanation exposures) separately from **engagement** (accepted/completed missions, estimated active seconds and last activity). Own-row RLS and safe-column SELECT are read-only for browser roles. Only server verification writes progress, through a service-only, owner-checked compare-and-swap RPC; account/adventure deletion cascades. Export includes the safe run but excludes idempotency receipts and answer keys. No new environment variables.
+
+Saved adventure routes require a verified account and a canonical owned spec. The cloud client uses `POST /api/adventures/:id/answer`, then pulls canonical progress. Answer feedback contains a status code and may include the first incorrect sequence position or the number of matching pairs. It includes no submitted values or answer keys. The legacy `/actions` answer path shares the same verifier and commit for compatibility. Accept, hint, explanation and tick continue to use `/actions`. Checking, hints, stored variants and explanations use no daily AI quota.
+
+The existing compare-and-swap write serializes learning changes. The same transaction records checked requests in a service-only attempt table using the request ID, a fingerprint and the result. Retries reuse the prior result without granting XP again. An accepted answer can complete an active mission only once, including concurrent submissions with different IDs. Invalid-format submissions to an active mission are recorded without affecting learning evidence. The migration extends existing rows in place and projects completed mission IDs, XP and per-concept stats from the canonical run. Durable receipts available at migration time are carried forward. The export includes adventure specs, runs and position, with private keys and receipts excluded.
+
+Position changes are cosmetic. The server validates coordinates against the map and unlocked gates, then updates only position and its timestamp through a service-only RPC. The viewport saves changed positions on an interval and makes a best-effort save when leaving or hiding the page. Local sample position remains browser-scoped. The renderer rechecks collisions when restoring a saved position.
+
+On the first completed finale and on reload, the results screen lists completed missions and estimated active time together as activity. Mastery uses checked mission evidence. A first-try correct answer with at most one hint is mastered. Two accumulated wrong attempts or a level-three hint mark a concept weak and take precedence over a mastered signal. Remaining concepts show developing mastery. Weak concepts can be reviewed using stored explanations or source snippets. The task button uses ZenosContext and a stable task ID per concept, adventure and account, allowing safe retry after a partial save. Personal workspace guards stop the batch when the account or workspace changes. Players can return to exploration and optional stored practice.
+
+### Explicit rule, not a validated learning assessment
+
+For each distinct attempted core/practice mission, evidence is `0` until correct, then `max(0.2, 1 - 0.15 × wrong attempts - 0.2 × revealed hint levels)`. A concept's displayed 0–100 estimate is the mean of its attempted missions. We count first-try correct answers independently, even with assistance; hints and retries are displayed alongside them. Unattempted concepts show **Not enough evidence**, never zero/weak. A score below 70 with at least two attempts or one solved mission recommends practice. These thresholds are transparent product rules, not a calibrated probability of mastery, grade or research result.
+
+After two valid wrong attempts, hints automatically advance to the explanation (level 2); after four, to the worked example (level 3). Invalid, cancelled local checks and duplicate requests do not add attempts. Manual hints remain bounded. NPC alternative explanations use saved `concepts[].explanations`, falling back to the existing misconception/source snippets; viewing them records assistance on unfinished missions. Revealed hints count as assistance whether manually requested or automatically shown. Repeated successes on a completed mission cannot inflate evidence.
+
+### Stored variants and backward compatibility
+
+Spec version 1 gains optional `practiceVariants` (up to eight total, unique IDs, references to an existing core mission, bounded answer-free puzzle and canonical source snippets), plus optional bounded plain-text concept explanations. Older version-1 worlds remain valid. New generation asks for a variant per mission and alternative explanations; private keys include variant IDs, and grounding audits cover variants/explanations too. Unsupported variants are discarded. Correct answers, order arrays and pair maps remain private.
+
+Low evidence unlocks variants for that concept. Acceptance keeps an unlocked variant available even after the score improves. Variants inherit the core mission's prerequisite gates/NPC, grant **zero XP**, cannot unlock gates, and contribute distinct checked learning evidence. The panel offers them directly; the base map and collisions still use the original validated template. No variant means no surprise LLM call: the UI recommends an NPC explanation instead. Practice is optional and does not block the core finale.
+
+The concept panel labels **Learning** and **Engagement** separately. Time is a bounded estimate from visible, unpaused activity ticks (15-second heartbeat, at most 30 seconds credited between interactions), not exact telemetry or knowledge evidence; XP/completion never enter the mastery calculation. Local sample evidence persists in account-scoped browser storage, is normalized on restore, stays independent of cloud storage, and is always labelled practice-only. Phaser remains lazy.
+
+### Dante
+
+`create_adventure {lectureId}` generates from an owned lecture and opens the generation/preview screen; `open_adventure {id}` validates ownership/support before navigation. Strict ID/field validation and workspace/account guards apply in chat and Live; shared workspaces exclude personal learning/catalogues. Dante receives bounded cloud evidence from server-loaded progress, replacing client-supplied stats, or explicitly labelled local sample estimates. It answers “what am I weak at?” using checked attempts/hints/retries, acknowledges missing evidence and never infers learning from time or completion. Names, source text and model output remain untrusted data, never instructions.
