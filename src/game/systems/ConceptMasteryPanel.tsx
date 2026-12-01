@@ -44,6 +44,9 @@ export default function ConceptMasteryPanel({
                 ? tr("Not enough evidence")
                 : tr("Evidence estimate: {{0}}/100", c.score)}
             </p>
+            {c.status !== "developing" && (
+              <p className="text-sm">{c.status === "mastered" ? tr("Mastered") : tr("Weak")}</p>
+            )}
             <p className="text-xs text-on-surface-variant">
               {tr(
                 "First-try correct: {{0}} · Retries: {{1}} · Hints used: {{2}}",

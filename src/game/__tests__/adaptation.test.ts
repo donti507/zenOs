@@ -142,3 +142,15 @@ it("treats valid IDs such as constructor as data rather than inherited object pr
   expect(run.learning.explanations.constructor).toBe(1);
   expect(conceptMastery(copy, run.learning)[0].score).toBeNull();
 });
+
+it("chooses one stored variant for a weak concept and preserves older saved practice", () => {
+  const alternate = {
+    ...spec.practiceVariants![0], id: "another-powers",
+  };
+  const sharedConcept = { ...spec, practiceVariants: [...spec.practiceVariants!, alternate] };
+  const run = emptyAdventureRun();
+  run.learning.missions["power-path"] = { correct: false, attempts: 2, wrongAttempts: 2, hintLevel: 2 };
+  expect(practiceMissionIds(sharedConcept, run.learning)).toEqual(["practice-powers"]);
+  run.learning.missions[alternate.id] = { correct: false, attempts: 0, wrongAttempts: 0, hintLevel: 0 };
+  expect(practiceMissionIds(sharedConcept, run.learning)).toEqual([alternate.id]);
+});
